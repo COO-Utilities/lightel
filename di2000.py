@@ -75,7 +75,7 @@ def find_devices(
 
 
 class Di2000(HardwareDeviceBase):
-    """Control a Lightel DI-2000 through its USB video interface."""
+    """A driver class for the Lightel DI-2000."""
 
     def __init__(
         self,

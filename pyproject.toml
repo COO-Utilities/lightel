@@ -12,13 +12,18 @@ license = {text = "MIT"}
 dependencies = [
     "hardware_device_base @ git+https://github.com/COO-Utilities/hardware_device_base.git",
     "opencv-python>=4.8",
+    "numpy",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+gui = ["PySide6>=6.5"]
+
+[project.scripts]
+lightel-inspect-gui = "gui:main"
 
 [tool.setuptools]
-py-modules = ["di2000"]
+py-modules = ["di2000", "inspection", "gui"]
 
 [tool.pytest.ini_options]
-testpaths = ["tests"]
+testpaths = ["."]

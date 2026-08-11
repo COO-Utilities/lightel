@@ -67,5 +67,35 @@ are not publicly documented; this package does not guess those commands.
 
 `find_devices()` returns all camera indexes OpenCV can open, not only Lightel
 devices. Disconnect other cameras or try each returned index and inspect a
-frame. 
+frame.
+
+## Fiber-end inspection
+
+`inspection.py` builds on top of a connected `Di2000` to bring the fiber end into focus, classify whether the shot is front- or back-illuminated (there is no UVC control to read this from hardware, so it's detected from the image), expose for that mode, and flag dirt/debris.
+
+```python
+from di2000 import Di2000
+from inspection import inspect
+
+with Di2000() as inspector:
+    inspector.connect(0)
+    result = inspect(inspector)
+
+print(result.illumination.mode, result.defect_area_fraction, result.passed)
+```
+
+The individual stages (`locate_fiber_end`, `autofocus`, `classify_illumination`,
+`autoexpose`, `detect_defects`) are also usable on their own, and all operate
+on plain numpy frames so they can be tested without a camera. 
+
+## GUI
+
+`gui.py` is a small PySide6 app
+
+```bash
+pip install -e ".[gui]"
+python gui.py
+# or, after install: lightel-inspect-gui
+```
+
 
