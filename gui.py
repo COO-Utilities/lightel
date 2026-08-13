@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (
 )
 
 from di2000 import Di2000, find_devices
-from inspection import draw_result, inspect
+from inspection import autofocus, draw_result, inspect
 
 
 def frame_to_qimage(frame: np.ndarray) -> QImage:
@@ -88,6 +88,25 @@ class InspectWorker(QThread):
         self.resultReady.emit(result)
 
 
+class FocusWorker(QThread):
+    """Runs autofocus alone (no exposure/defect steps) off the UI thread."""
+
+    resultReady = Signal(object)  # inspection.AutofocusResult
+    failed = Signal(str)
+
+    def __init__(self, camera, parent=None):
+        super().__init__(parent)
+        self._camera = camera
+
+    def run(self):
+        try:
+            result = autofocus(self._camera)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+            return
+        self.resultReady.emit(result)
+
+
 class InspectionWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -95,6 +114,7 @@ class InspectionWindow(QMainWindow):
         self.camera = None
         self.grabber: CameraGrabber | None = None
         self.inspect_worker: InspectWorker | None = None
+        self.focus_worker: FocusWorker | None = None
         self._last_frame: np.ndarray | None = None
         self._build_ui()
 
@@ -124,6 +144,10 @@ class InspectionWindow(QMainWindow):
         self.disconnect_button.setEnabled(False)
         panel.addWidget(self.connect_button)
         panel.addWidget(self.disconnect_button)
+
+        self.focus_button = QPushButton("Focus")
+        self.focus_button.setEnabled(False)
+        panel.addWidget(self.focus_button)
 
         self.inspect_button = QPushButton("Inspect")
         self.inspect_button.setEnabled(False)
@@ -155,6 +179,7 @@ class InspectionWindow(QMainWindow):
         self.refresh_button.clicked.connect(self.refresh_devices)
         self.connect_button.clicked.connect(self.connect_camera)
         self.disconnect_button.clicked.connect(self.disconnect_camera)
+        self.focus_button.clicked.connect(self.run_focus)
         self.inspect_button.clicked.connect(self.run_inspection)
         self.capture_button.clicked.connect(self.capture_frame)
 
@@ -188,6 +213,7 @@ class InspectionWindow(QMainWindow):
         self.camera = camera
         self.connect_button.setEnabled(False)
         self.disconnect_button.setEnabled(True)
+        self.focus_button.setEnabled(True)
         self.inspect_button.setEnabled(True)
         self.device_combo.setEnabled(False)
         self._start_preview()
@@ -200,6 +226,7 @@ class InspectionWindow(QMainWindow):
         self.camera = None
         self.connect_button.setEnabled(True)
         self.disconnect_button.setEnabled(False)
+        self.focus_button.setEnabled(False)
         self.inspect_button.setEnabled(False)
         self.device_combo.setEnabled(True)
         self.video_label.setText("Not connected")
@@ -254,15 +281,49 @@ class InspectionWindow(QMainWindow):
             return
         self._set_status(f"Saved capture to {path}")
 
+    def _start_camera_task(self, status: str):
+        """Common setup for any task that has exclusive use of the camera."""
+        self._stop_preview()
+        self.connect_button.setEnabled(False)
+        self.disconnect_button.setEnabled(False)
+        self.focus_button.setEnabled(False)
+        self.inspect_button.setEnabled(False)
+        self._set_status(status)
+
+    def _resume_ui(self):
+        """Common teardown to re-enable buttons and resume live preview."""
+        connected = self.camera is not None
+        self.connect_button.setEnabled(not connected)
+        self.disconnect_button.setEnabled(connected)
+        self.focus_button.setEnabled(connected)
+        self.inspect_button.setEnabled(connected)
+        if connected:
+            self._start_preview()
+
+    def run_focus(self):
+        if self.camera is None:
+            return
+        self._start_camera_task("Focusing...")
+        self.focus_worker = FocusWorker(self.camera)
+        self.focus_worker.resultReady.connect(self._on_focus_result)
+        self.focus_worker.failed.connect(self._on_focus_failed)
+        self.focus_worker.start()
+
+    def _on_focus_result(self, result):
+        self.focus_label.setText(f"score={result.score:.1f}, converged={result.converged}")
+        self._set_status("Focus complete.")
+        self.focus_worker = None
+        self._resume_ui()
+
+    def _on_focus_failed(self, message: str):
+        self._set_status(f"Focus failed: {message}")
+        self.focus_worker = None
+        self._resume_ui()
+
     def run_inspection(self):
         if self.camera is None:
             return
-        self._stop_preview()
-        self.inspect_button.setEnabled(False)
-        self.connect_button.setEnabled(False)
-        self.disconnect_button.setEnabled(False)
-        self._set_status("Inspecting (autofocus/autoexpose can take several seconds)...")
-
+        self._start_camera_task("Inspecting (autofocus/autoexpose can take several seconds)...")
         self.inspect_worker = InspectWorker(self.camera)
         self.inspect_worker.resultReady.connect(self._on_inspect_result)
         self.inspect_worker.failed.connect(self._on_inspect_failed)
@@ -291,26 +352,21 @@ class InspectionWindow(QMainWindow):
             "color: green; font-weight: bold;" if result.passed else "color: red; font-weight: bold;"
         )
         self._set_status("Inspection complete.")
-        self._finish_inspection()
+        self.inspect_worker = None
+        self._resume_ui()
 
     def _on_inspect_failed(self, message: str):
         self._set_status(f"Inspection failed: {message}")
-        self._finish_inspection()
-
-    def _finish_inspection(self):
         self.inspect_worker = None
-        connected = self.camera is not None
-        self.connect_button.setEnabled(not connected)
-        self.disconnect_button.setEnabled(connected)
-        self.inspect_button.setEnabled(connected)
-        if connected:
-            self._start_preview()
+        self._resume_ui()
 
     def _set_status(self, message: str):
         self.status_label.setText(message)
 
     def closeEvent(self, event):  # noqa: N802 - Qt override
         self._stop_preview()
+        if self.focus_worker is not None:
+            self.focus_worker.wait()
         if self.inspect_worker is not None:
             self.inspect_worker.wait()
         if self.camera is not None:
