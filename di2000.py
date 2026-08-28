@@ -1,13 +1,19 @@
 """Low-level Python driver for the Lightel DI-2000 digital inspector.
 
-The DI-2000 presents its video stream through a USB camera driver.  This
-module intentionally uses standard camera controls only; Lightel does not
-publish a protocol for the probe's buttons or other vendor-specific features.
+The DI-2000 presents its video stream through a USB camera driver, and most
+of this module talks to it purely through standard OpenCV/UVC camera
+properties. Lightel has published one small vendor-specific
+protocol: the probe's capture button, onboard autofocus trigger, and
+autofocus status are exposed through a UVC Extension Unit documented at
+https://www.kernel.org/doc/html/v4.13/media/v4l-drivers/uvcvideo.html and
+https://learn.microsoft.com/en-us/windows-hardware/drivers/stream/uvc-extensions-1-5.
 """
 
 from __future__ import annotations
 
+import ctypes
 from contextlib import contextmanager
+from enum import IntEnum
 import os
 from pathlib import Path
 import sys
@@ -20,6 +26,87 @@ from hardware_device_base import HardwareDeviceBase
 
 
 _STDERR_LOCK = threading.Lock()
+
+PROBE_EXTENSION_UNIT_ID = 3
+XU_PROBE_CAP_ID = 0x0A  # Get, 1 byte: 0 = released, else = pressed.
+XU_PROBE_TRG_ID = 0x0B  # Set, 1 byte: any value triggers autofocus.
+XU_PROBE_ASF_ID = 0x0C  # Get, 1 byte: 0 = never AF, 1 = focusing, 2 = done/NG, 3 = done/OK.
+
+
+class AutofocusStatus(IntEnum):
+    """Onboard autofocus progress, as reported by ``XU_PROBE_ASF_ID``."""
+
+    NEVER_RUN = 0
+    RUNNING = 1
+    DONE_FAILED = 2
+    DONE_OK = 3
+
+
+class _UvcQuery(IntEnum):
+    """UVC GET/SET request codes (USB Video Class spec, Table 4-2)."""
+
+    SET_CUR = 0x01
+    GET_CUR = 0x81
+
+
+class _UvcXuControlQuery(ctypes.Structure):
+    """Mirrors ``struct uvc_xu_control_query`` from ``linux/uvcvideo.h``."""
+
+    _fields_ = [
+        ("unit", ctypes.c_uint8),
+        ("selector", ctypes.c_uint8),
+        ("query", ctypes.c_uint8),
+        ("size", ctypes.c_uint16),
+        ("data", ctypes.POINTER(ctypes.c_uint8)),
+    ]
+
+
+def _ioc(direction: int, ioc_type: int, number: int, size: int) -> int:
+    """Re-implements Linux's ``_IOC()`` macro (asm-generic/ioctl.h)."""
+    nrshift, typeshift, sizeshift, dirshift = 0, 8, 16, 30
+    return (direction << dirshift) | (ioc_type << typeshift) | (number << nrshift) | (size << sizeshift)
+
+
+_IOC_READ_WRITE = 0b11
+_UVCIOC_CTRL_QUERY = _ioc(_IOC_READ_WRITE, ord("u"), 0x21, ctypes.sizeof(_UvcXuControlQuery))
+
+
+def _uvc_xu_query(
+    device_path: str,
+    unit: int,
+    selector: int,
+    query: _UvcQuery,
+    size: int,
+    data: bytes | None = None,
+) -> bytes:
+    """Issue a raw UVC Extension Unit GET/SET_CUR request.
+
+    Linux only: goes through the kernel's ``UVCIOC_CTRL_QUERY`` ioctl on
+    `device_path` (the same `/dev/videoN` node OpenCV already opens via
+    V4L2). This targets the VideoControl interface, not the streaming data
+    path, so it doesn't conflict with an already-open video stream. 
+    """
+    if not sys.platform.startswith("linux"):
+        raise RuntimeError(
+            "UVC extension-unit control (vendor autofocus/capture-button) is only "
+            f"implemented on Linux (via UVCIOC_CTRL_QUERY); unsupported on {sys.platform!r}."
+        )
+    import fcntl  # Linux-only; deferred so this module still imports elsewhere.
+
+    buf = (ctypes.c_uint8 * size)(*(data or bytes(size)))
+    request = _UvcXuControlQuery(
+        unit=unit,
+        selector=selector,
+        query=query,
+        size=size,
+        data=ctypes.cast(buf, ctypes.POINTER(ctypes.c_uint8)),
+    )
+    fd = os.open(device_path, os.O_RDWR)
+    try:
+        fcntl.ioctl(fd, _UVCIOC_CTRL_QUERY, bytes(request))
+    finally:
+        os.close(fd)
+    return bytes(buf)
 
 
 @contextmanager
@@ -164,6 +251,36 @@ class Di2000(HardwareDeviceBase):
     def set_autofocus(self, enabled: bool = True) -> bool:
         """Enable or disable the standard UVC autofocus control, if exposed."""
         return self.set_property(cv2.CAP_PROP_AUTOFOCUS, 1.0 if enabled else 0.0)
+
+    def get_capture_button_pressed(self) -> bool:
+        """Read the probe's physical capture-button state (XU_PROBE_CAP_ID)."""
+        self._require_connection()
+        raw = _uvc_xu_query(self._video_device_path(), PROBE_EXTENSION_UNIT_ID, XU_PROBE_CAP_ID, _UvcQuery.GET_CUR, 1)
+        return raw[0] != 0
+
+    def trigger_autofocus(self) -> None:
+        """Trigger the probe's onboard autofocus (XU_PROBE_TRG_ID).
+
+        Poll get_autofocus_status for completion.
+        """
+        self._require_connection()
+        _uvc_xu_query(
+            self._video_device_path(), PROBE_EXTENSION_UNIT_ID, XU_PROBE_TRG_ID, _UvcQuery.SET_CUR, 1, data=b"\x01"
+        )
+
+    def get_autofocus_status(self) -> AutofocusStatus:
+        """Read onboard autofocus progress (XU_PROBE_ASF_ID)."""
+        self._require_connection()
+        raw = _uvc_xu_query(self._video_device_path(), PROBE_EXTENSION_UNIT_ID, XU_PROBE_ASF_ID, _UvcQuery.GET_CUR, 1)
+        return AutofocusStatus(raw[0])
+
+    def _video_device_path(self) -> str:
+        """Best-effort `/dev/videoN` path for the vendor XU ioctl.
+
+        Assumes OpenCV's V4L2 backend index equals the node number.
+        """
+        self._require_connection()
+        return f"/dev/video{self.device_index}"
 
     def _send_command(self, property_id: int, value: float) -> bool:
         """Send a standard camera-property command."""

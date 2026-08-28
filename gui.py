@@ -310,7 +310,7 @@ class InspectionWindow(QMainWindow):
         self.focus_worker.start()
 
     def _on_focus_result(self, result):
-        self.focus_label.setText(f"score={result.score:.1f}, converged={result.converged}")
+        self.focus_label.setText(f"score={result.score:.1f}, converged={result.converged} ({result.method})")
         self._set_status("Focus complete.")
         self.focus_worker = None
         self._resume_ui()
@@ -337,7 +337,9 @@ class InspectionWindow(QMainWindow):
         else:
             self.illum_label.setText("fiber end not located")
 
-        self.focus_label.setText(f"score={result.autofocus.score:.1f}, converged={result.autofocus.converged}")
+        self.focus_label.setText(
+            f"score={result.autofocus.score:.1f}, converged={result.autofocus.converged} ({result.autofocus.method})"
+        )
 
         if result.autoexpose is not None:
             self.exposure_label.setText(

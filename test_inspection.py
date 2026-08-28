@@ -1,9 +1,4 @@
 """Tests for the fiber-end inspection algorithms in inspection.py.
-
-All tests operate on synthetic NumPy/OpenCV-drawn frames or a small fake
-camera object -- no real hardware or `cv2.VideoCapture` mocking is needed
-since inspection.py only depends on plain frames and the duck-typed
-`read_frame`/`get_property`/`set_property` interface.
 """
 
 import cv2
@@ -49,9 +44,17 @@ def front_illum_frame(cx=CX, cy=CY, r=R, h=240, w=320, seed=0):
 
 
 class FakeCamera:
-    """Minimal stand-in for `Di2000` used to test the camera-driving loops."""
 
-    def __init__(self, base_frame, best_focus=0.0, hw_autofocus=False, focus_span=120.0):
+    def __init__(
+        self,
+        base_frame,
+        best_focus=0.0,
+        hw_autofocus=False,
+        focus_span=120.0,
+        vendor_autofocus=False,
+        vendor_af_outcome=3,
+        vendor_af_polls_to_done=2,
+    ):
         self._base_frame = base_frame
         self._best_focus = best_focus
         self._focus_span = focus_span
@@ -60,6 +63,16 @@ class FakeCamera:
         self.focus_value = 0.0
         self.exposure_value = -6.0
         self._auto_exposure = 3.0
+        # Vendor one-shot autofocus trigger (di2000.Di2000-style). Disabled by
+        # default so existing hardware/manual-sweep tests are unaffected --
+        # trigger_autofocus()/get_autofocus_status() below raise when
+        # disabled, which inspection.autofocus() catches and falls back from,
+        # exactly like a camera that advertises these methods but errors.
+        self._vendor_autofocus = vendor_autofocus
+        self._vendor_af_outcome = vendor_af_outcome  # AutofocusStatus.DONE_FAILED/DONE_OK
+        self._vendor_af_polls_to_done = vendor_af_polls_to_done
+        self._vendor_af_triggered = False
+        self._vendor_af_poll_count = 0
 
     def read_frame(self):
         if self._autofocus_enabled and self._hw_autofocus:
@@ -99,6 +112,24 @@ class FakeCamera:
             self._auto_exposure = float(value)
             return True
         return False
+
+    def trigger_autofocus(self):
+        if not self._vendor_autofocus:
+            raise RuntimeError("vendor autofocus not simulated on this FakeCamera")
+        self._vendor_af_triggered = True
+        self._vendor_af_poll_count = 0
+        if self._vendor_af_outcome == 3:  # DONE_OK: the onboard AF actually nails focus
+            self.focus_value = self._best_focus
+
+    def get_autofocus_status(self):
+        if not self._vendor_autofocus:
+            raise RuntimeError("vendor autofocus not simulated on this FakeCamera")
+        self._vendor_af_poll_count += 1
+        if not self._vendor_af_triggered:
+            return 0  # AutofocusStatus.NEVER_RUN
+        if self._vendor_af_poll_count < self._vendor_af_polls_to_done:
+            return 1  # AutofocusStatus.RUNNING
+        return self._vendor_af_outcome
 
 
 class BlankCamera:
@@ -231,6 +262,25 @@ def test_autofocus_uses_hardware_autofocus_when_supported():
     result = autofocus(camera, plateau_frames=5, plateau_tol=0.05, timeout=5.0)
     assert result.used_hardware_autofocus is True
     assert result.converged is True
+
+
+def test_autofocus_uses_vendor_trigger_when_available():
+    camera = FakeCamera(
+        front_illum_frame(), best_focus=90.0, vendor_autofocus=True, vendor_af_outcome=3, vendor_af_polls_to_done=3
+    )
+    result = autofocus(camera, timeout=5.0, vendor_poll_interval=0.0)
+    assert result.method == "vendor_trigger"
+    assert result.used_hardware_autofocus is True
+    assert result.converged is True
+
+
+def test_autofocus_reports_vendor_failure_without_falling_back():
+    camera = FakeCamera(
+        front_illum_frame(), best_focus=90.0, vendor_autofocus=True, vendor_af_outcome=2, vendor_af_polls_to_done=2
+    )
+    result = autofocus(camera, timeout=5.0, vendor_poll_interval=0.0)
+    assert result.method == "vendor_trigger"
+    assert result.converged is False
 
 
 def test_autoexpose_converges_to_target_mean():

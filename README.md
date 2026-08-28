@@ -59,9 +59,33 @@ inspector.set_property(cv2.CAP_PROP_BRIGHTNESS, 100)
 print(inspector.get_property(cv2.CAP_PROP_BRIGHTNESS))
 ```
 
-Whether a property works depends on the Lightel driver. The probe's physical
-one-touch autofocus and capture buttons may use vendor-specific controls that
-are not publicly documented; this package does not guess those commands.
+### Vendor autofocus / capture-button protocol
+
+Lightel has published the probe's capture button, onboard autofocus
+trigger, and autofocus status as a UVC Extension Unit (confirmed by USB
+descriptor enumeration against unit: `bUnitID=3`, GUID
+`63610682-5070-49AB-B8CC-B3855E8D221D`), documented at
+[kernel.org's uvcvideo driver doc](https://www.kernel.org/doc/html/v4.13/media/v4l-drivers/uvcvideo.html)
+and [Microsoft's UVC 1.5 extensions doc](https://learn.microsoft.com/en-us/windows-hardware/drivers/stream/uvc-extensions-1-5).
+
+```python
+inspector.trigger_autofocus()
+status = inspector.get_autofocus_status()   # AutofocusStatus.RUNNING / DONE_OK / DONE_FAILED
+pressed = inspector.get_capture_button_pressed()
+```
+
+**Linux only for now**, via the kernel's `UVCIOC_CTRL_QUERY` ioctl on
+`/dev/videoN` -- the same mechanism the kernel doc above describes, and the
+standard way to reach a UVC extension unit without disturbing an active
+V4L2 video stream. There's no macOS implementation: the built-in
+AVFoundation UVC driver holds the interface with no user-accessible way to
+detach it, so raw USB control transfers there fail at the OS level, not at
+the device. Windows would need a separate implementation (DirectShow/Media
+Foundation).
+
+`inspection.autofocus()` uses `trigger_autofocus()`/`get_autofocus_status()`
+automatically when the camera object exposes them (see `AutofocusResult.method`),
+falling back to the generic UVC/manual-sweep heuristics otherwise.
 
 ## Finding the right camera
 

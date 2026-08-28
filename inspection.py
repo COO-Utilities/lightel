@@ -124,6 +124,7 @@ class AutofocusResult:
     converged: bool
     used_hardware_autofocus: bool
     iterations: int
+    method: Literal["vendor_trigger", "hardware_autofocus", "manual_sweep"] = "manual_sweep"
 
 
 def _sample_focus(camera: Camera) -> tuple[float, FiberRegion | None]:
@@ -139,10 +140,43 @@ def autofocus(
     coarse_steps: int = 10,
     max_iters: int = 40,
     timeout: float = 15.0,
+    vendor_poll_interval: float = 0.2,
 ) -> AutofocusResult:
     """Bring the fiber end into focus.
     """
     deadline = time.monotonic() + timeout
+
+    trigger = getattr(camera, "trigger_autofocus", None)
+    get_status = getattr(camera, "get_autofocus_status", None)
+    if callable(trigger) and callable(get_status):
+        try:
+            trigger()
+            iterations = 0
+            while time.monotonic() < deadline and iterations < max_iters:
+                status = int(get_status())
+                iterations += 1
+                if status in (2, 3):  # AutofocusStatus.DONE_FAILED, DONE_OK
+                    score, _ = _sample_focus(camera)
+                    return AutofocusResult(
+                        score=score,
+                        focus_value=None,
+                        converged=status == 3,
+                        used_hardware_autofocus=True,
+                        iterations=iterations,
+                        method="vendor_trigger",
+                    )
+                time.sleep(vendor_poll_interval)
+            score, _ = _sample_focus(camera)
+            return AutofocusResult(
+                score=score,
+                focus_value=None,
+                converged=False,
+                used_hardware_autofocus=True,
+                iterations=iterations,
+                method="vendor_trigger",
+            )
+        except Exception:
+            pass  # camera advertises the vendor controls but they errored (e.g. non-Linux) -- fall back.
 
     if camera.set_property(cv2.CAP_PROP_AUTOFOCUS, 1.0):
         scores: list[float] = []
@@ -158,6 +192,7 @@ def autofocus(
                     converged=True,
                     used_hardware_autofocus=True,
                     iterations=len(scores),
+                    method="hardware_autofocus",
                 )
         camera.set_property(cv2.CAP_PROP_AUTOFOCUS, 0.0)
 

@@ -1,11 +1,13 @@
 """Tests for the Lightel DI-2000 driver."""
 
+import sys
 from unittest.mock import MagicMock, patch
 
 import cv2
 import pytest
 
-from di2000 import Di2000, find_devices
+import di2000
+from di2000 import AutofocusStatus, Di2000, find_devices
 
 
 @patch("di2000.cv2.VideoCapture")
@@ -56,3 +58,53 @@ def test_operations_require_connection():
     inspector = Di2000(log=False)
     with pytest.raises(RuntimeError, match="not connected"):
         inspector.read_frame()
+
+
+@patch("di2000.cv2.VideoCapture")
+@patch("di2000._uvc_xu_query")
+def test_get_capture_button_pressed(mock_query, mock_video_capture):
+    mock_video_capture.return_value.isOpened.return_value = True
+    inspector = Di2000(log=False)
+    inspector.connect(2)
+
+    mock_query.return_value = b"\x00"
+    assert inspector.get_capture_button_pressed() is False
+
+    mock_query.return_value = b"\x01"
+    assert inspector.get_capture_button_pressed() is True
+    args, _ = mock_query.call_args
+    assert args[:4] == ("/dev/video2", di2000.PROBE_EXTENSION_UNIT_ID, di2000.XU_PROBE_CAP_ID, 0x81)
+
+
+@patch("di2000.cv2.VideoCapture")
+@patch("di2000._uvc_xu_query")
+def test_trigger_autofocus(mock_query, mock_video_capture):
+    mock_video_capture.return_value.isOpened.return_value = True
+    inspector = Di2000(log=False)
+    inspector.connect(0)
+
+    inspector.trigger_autofocus()
+    args, _ = mock_query.call_args
+    assert args[:4] == ("/dev/video0", di2000.PROBE_EXTENSION_UNIT_ID, di2000.XU_PROBE_TRG_ID, 0x01)
+
+
+@patch("di2000.cv2.VideoCapture")
+@patch("di2000._uvc_xu_query")
+def test_get_autofocus_status(mock_query, mock_video_capture):
+    mock_video_capture.return_value.isOpened.return_value = True
+    inspector = Di2000(log=False)
+    inspector.connect(1)
+
+    mock_query.return_value = b"\x03"
+    assert inspector.get_autofocus_status() is AutofocusStatus.DONE_OK
+    args, _ = mock_query.call_args
+    assert args[:4] == ("/dev/video1", di2000.PROBE_EXTENSION_UNIT_ID, di2000.XU_PROBE_ASF_ID, 0x81)
+
+
+@pytest.mark.skipif(sys.platform.startswith("linux"), reason="exercises the non-Linux guard specifically")
+def test_uvc_xu_query_raises_clearly_on_non_linux_platforms():
+    # Real (unmocked) low-level helper: this dev/test environment isn't
+    # Linux, so it must raise a clear error rather than attempting an
+    # ioctl that doesn't exist here.
+    with pytest.raises(RuntimeError, match="Linux"):
+        di2000._uvc_xu_query("/dev/video0", di2000.PROBE_EXTENSION_UNIT_ID, di2000.XU_PROBE_CAP_ID, 0x81, 1)
