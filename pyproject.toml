@@ -7,10 +7,10 @@ name = "lightel-di2000"
 version = "0.1.0"
 description = "Python interface for the Lightel DI-2000 digital inspector"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = {text = "MIT"}
 dependencies = [
-    "hardware_device_base @ git+https://github.com/COO-Utilities/hardware_device_base.git",
+    "hardware_device_base@git+https://github.com/COO-Utilities/hardware_device_base@v1.0.2",
     "opencv-python>=4.8",
     "numpy",
 ]
