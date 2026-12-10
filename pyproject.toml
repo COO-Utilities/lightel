@@ -1,10 +1,11 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=68", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "lightel-di2000"
-version = "0.1.0"
+# Version is taken from the latest git tag (e.g. v1.0.0) by setuptools-scm.
+dynamic = ["version"]
 description = "Python interface for the Lightel DI-2000 digital inspector"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -27,3 +28,6 @@ py-modules = ["di2000", "inspection", "gui"]
 
 [tool.pytest.ini_options]
 testpaths = ["."]
+
+[tool.setuptools_scm]
+# Empty section enables setuptools-scm; the version comes from git tags.
