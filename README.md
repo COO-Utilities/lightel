@@ -1,5 +1,7 @@
 # Lightel DI-2000
 
+[![TeamCity](https://img.shields.io/github/checks-status/COO-Utilities/lightel/main?label=TeamCity)](http://plum.caltech.edu:8112/buildConfiguration/CooUtilities_lightel) [![version](https://img.shields.io/github/v/tag/COO-Utilities/lightel?sort=semver&label=version)](https://github.com/COO-Utilities/lightel/tags) ![python](https://img.shields.io/badge/python-%E2%89%A53.10-blue) <!-- teamcity-status -->
+
 A small Python interface for the Lightel DI-2000 USB digital inspector.
 
 The public DI-2000 documentation describes a USB video camera but does not
